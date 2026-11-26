@@ -5,6 +5,9 @@ import { normalizeSettings, resolveModelUrl, getModelSettingsKey, CAPTION_STYLE_
 import { EXTENSION_WEB_PATH } from './paths';
 import { loadLive2DRuntime, buildFilters, applyModelTransform, applyModelInteraction, muteModelMotionAudio } from './live2d';
 import { createLive2DCaptionController } from './captions';
+import { subscribeAnalysisActivity } from './analysisActivity';
+import { createThinkingCueController } from './thinkingCue';
+import { createModelParameterController, readModelParameters, readDefaultLipSyncIds } from './parameters';
 import { buildPlaybackTimeline, getCaptionPlayback } from './playback';
 import { createModelReloadController } from './modelReload';
 import { attachModelGestures } from './gestures';
@@ -21,6 +24,7 @@ import {
     ModelSettingsSection,
     DynamicSettingsSection,
     TapInteractionsSection,
+    ParameterSettingsSection,
     getMotionLabel,
     getExpressionLabel,
 } from './ui';
@@ -609,6 +613,8 @@ function readRuntimeModelInfo(model) {
             internalSettings.expressions || model?.internalModel?.motionManager?.expressionManager?.definitions
         ),
         hitAreas: normalizeRuntimeHitAreas(hitAreaSource),
+        parameters: readModelParameters(model),
+        lipSyncParameterIds: readDefaultLipSyncIds(model),
     };
 }
 
@@ -623,7 +629,7 @@ function dispatchRuntimeModelInfo(model) {
 // Live2D Canvas — rendered as a portal to document.body
 // ---------------------------------------------------------------------------
 
-function Live2DCanvas({ settings, onPositionCommit }) {
+function Live2DCanvas({ settings, onPositionCommit, captionPreview, captionPreviewText }) {
     const rootRef = useRef(null);
     const containerRef = useRef(null);
     const appRef = useRef(null);
@@ -635,6 +641,9 @@ function Live2DCanvas({ settings, onPositionCommit }) {
     const tapRequestRef = useRef(0);
     const tapGestureRef = useRef(0);
     const captionControllerRef = useRef(null);
+    const thinkingControllerRef = useRef(null);
+    const parameterControllerRef = useRef(null);
+    const analysisCountRef = useRef(0);
     const previousInteractionRef = useRef({ message: '' });
     const tapEventGuardRef = useRef({ key: '', time: 0 });
     const justDraggedRef = useRef(0);
@@ -653,6 +662,53 @@ function Live2DCanvas({ settings, onPositionCommit }) {
     useEffect(() => {
         currentSettingsRef.current = settings;
     }, [settings]);
+
+    const syncThinkingCue = useCallback(() => {
+        const current = currentSettingsRef.current;
+        thinkingControllerRef.current?.update({
+            model: window.live2dPlusModel === modelRef.current ? modelRef.current : null,
+            cue: current.thinkingCue,
+            active: current.dynamicMode && analysisCountRef.current > 0,
+            playing: !!activeLipsyncRef.current,
+        });
+    }, []);
+
+    useEffect(() => {
+        const controller = createThinkingCueController({
+            apply: async (model, cue, shouldContinue) => {
+                if (cue.expression !== '') {
+                    const index = Number.parseInt(cue.expression, 10);
+                    const manager = getMotionManager(model)?.expressionManager;
+                    if (Number.isInteger(index)) {
+                        await manager?.loadExpression?.(index);
+                        if (!shouldContinue()) return;
+                        await model.expression?.(index);
+                    }
+                }
+                const motion = parseMotionValue(cue.motion);
+                if (motion && shouldContinue()) {
+                    await startMotionWithoutInterruptingAudio(model, motion, { shouldContinue });
+                }
+            },
+            reset: (model, cue) => {
+                if (cue.motion) stopModelMotionQueuesOnly(model);
+                if (cue.expression !== '') resetModelExpression(model);
+            },
+            onError: (error) => console.error('[Live2D+ Thinking] Cue failed:', error),
+        });
+        thinkingControllerRef.current = controller;
+        const unsubscribe = subscribeAnalysisActivity((count) => {
+            analysisCountRef.current = count;
+            syncThinkingCue();
+        });
+        return () => {
+            unsubscribe();
+            controller.destroy();
+            thinkingControllerRef.current = null;
+        };
+    }, [syncThinkingCue]);
+
+    useEffect(syncThinkingCue, [settings, syncThinkingCue]);
 
     useEffect(() => {
         const updateViewport = () => {
@@ -689,6 +745,10 @@ function Live2DCanvas({ settings, onPositionCommit }) {
     useEffect(() => {
         captionControllerRef.current?.updateSettings(settings);
     }, [settings]);
+
+    useEffect(() => {
+        captionControllerRef.current?.setPreview(captionPreview, captionPreviewText);
+    }, [captionPreview, captionPreviewText]);
 
     // Sync position from settings when not dragging
     useEffect(() => {
@@ -819,6 +879,9 @@ function Live2DCanvas({ settings, onPositionCommit }) {
 
         function destroyCurrent() {
             stopActiveLipsync();
+            thinkingControllerRef.current?.stop();
+            parameterControllerRef.current?.destroy();
+            parameterControllerRef.current = null;
             const hadRuntimeModel = !!modelRef.current || !!window.live2dPlusModel;
             if (modelRef.current) {
                 try { modelRef.current.__live2dPlusTapCleanup?.(); } catch (_) { /* noop */ }
@@ -890,9 +953,12 @@ function Live2DCanvas({ settings, onPositionCommit }) {
                     applyModelTransform(model, liveSettings);
                     applyModelInteraction(model, liveSettings);
                     muteModelMotionAudio(model);
+                    parameterControllerRef.current = createModelParameterController(model);
+                    parameterControllerRef.current?.update(liveSettings);
                     applyFilters(liveSettings);
                     model.__live2dPlusTapCleanup = attachTapInteractionHandlers(model);
                     window.live2dPlusModel = model;
+                    syncThinkingCue();
                     dispatchRuntimeModelInfo(model);
                     setStatus({ state: 'ready', message: 'Ready' });
                     reloadControllerRef.current.loaded(runtimeReloadKey, modelKey, model);
@@ -938,6 +1004,11 @@ function Live2DCanvas({ settings, onPositionCommit }) {
         applyModelTransform(modelRef.current, settings);
     }, [settings.scale, settings.modelPositionX, settings.modelPositionY, settings.canvasWidth, settings.canvasHeight]);
 
+    const parameterValuesKey = JSON.stringify(settings.manualParameterValues);
+    useEffect(() => {
+        parameterControllerRef.current?.update(currentSettingsRef.current);
+    }, [settings.lipSyncOverrideEnabled, settings.lipSyncParameterId, parameterValuesKey]);
+
     // Interaction effect
     useEffect(() => {
         applyModelInteraction(modelRef.current, settings);
@@ -973,6 +1044,7 @@ function Live2DCanvas({ settings, onPositionCommit }) {
             detail.accepted = true;
 
             stopActiveLipsync();
+            thinkingControllerRef.current?.setPlaying(true);
 
             let settled = false;
             const segmentUrls = [];
@@ -993,6 +1065,8 @@ function Live2DCanvas({ settings, onPositionCommit }) {
                     detail.blobUrl = '';
                 }
                 if (activeLipsyncRef.current?.finish === finish) activeLipsyncRef.current = null;
+                // Resume an overlapping analysis cue only after playback releases the model.
+                syncThinkingCue();
             };
             const finish = ({ reload = true } = {}) => {
                 if (settled) return;
@@ -1190,6 +1264,10 @@ function Live2DCanvas({ settings, onPositionCommit }) {
 
 export default function App({ settings, onChange, sttModel, onLoadSttModel }) {
     const s = normalizeSettings(settings);
+    const [captionPreview, setCaptionPreview] = useState(false);
+    const [captionPreviewText, setCaptionPreviewText] = useState('This is how captions look on your model.');
+    const modelSettingsKey = getModelSettingsKey(s);
+    useEffect(() => setCaptionPreview(false), [s.enabled, modelSettingsKey]);
     const sttModelState = sttModel || { state: 'idle', message: '' };
 
     const set = (patch) => onChange(patch);
@@ -1210,7 +1288,8 @@ export default function App({ settings, onChange, sttModel, onLoadSttModel }) {
     // Rendered canvas portal (only when enabled)
     const canvasPortal = s.enabled && typeof document !== 'undefined'
         ? createPortal(
-            <Live2DCanvas settings={s} onPositionCommit={(pos) => set(pos)} />,
+            <Live2DCanvas settings={s} onPositionCommit={(pos) => set(pos)}
+                captionPreview={captionPreview} captionPreviewText={captionPreviewText} />,
             document.body
         )
         : null;
@@ -1218,6 +1297,17 @@ export default function App({ settings, onChange, sttModel, onLoadSttModel }) {
     return (
         <>
             <style>{LIVE2D_PLUS_SETTINGS_STYLES}</style>
+            {s.enabled && s.hideChatContainer && <>
+                <style>{`
+                    #sheld { pointer-events: none !important; }
+                    #sheld > #chat { visibility: hidden !important; pointer-events: none !important; }
+                    #sheld > #form_sheld { pointer-events: auto !important; }
+                `}</style>
+                {createPortal(<button type="button" className="menu_button" onClick={() => set({ hideChatContainer: false })}
+                    style={{ position: 'fixed', bottom: 12, left: 12, zIndex: 10000 }}>
+                    Show chat history
+                </button>, document.body)}
+            </>}
             {/* ── Main settings drawer ── */}
             <div className="inline-drawer live2d-plus-settings">
                 <div className="inline-drawer-toggle inline-drawer-header">
@@ -1234,8 +1324,13 @@ export default function App({ settings, onChange, sttModel, onLoadSttModel }) {
 
                         <SettingsGroup title="Model & placement">
                             <ModelSettingsSection settings={s} onChange={set} onReload={handleReload} />
+                            <ParameterSettingsSection settings={s} onChange={set}
+                                readRuntimeModelInfo={readRuntimeModelInfo} modelInfoEventName={LIVE2D_MODEL_INFO_EVENT} />
                             {/* ── Rendering ── */}
                             <SubDrawer title="Rendering" icon="fa-up-down-left-right" description="Canvas size, placement, and layer order">
+                                <CheckboxRow label="Hide chat history" checked={s.hideChatContainer}
+                                    onChange={(hideChatContainer) => set({ hideChatContainer })} />
+                                <small className="hint">Hides the message history while keeping the composer visible. Use Show chat history to bring the messages back.</small>
                                 <FieldGroup title="Canvas size & scale">
                                     <Slider label="Canvas Width" value={s.canvasWidth} min={200} max={2000} step={50}
                                         onChange={(v) => set({ canvasWidth: v })} displayValue={`${s.canvasWidth}px`}
@@ -1364,6 +1459,18 @@ export default function App({ settings, onChange, sttModel, onLoadSttModel }) {
                                     checked={s.captions.enabled}
                                     onChange={(v) => setCaption({ enabled: v })}
                                 />
+                                <FieldGroup title="Preview on model">
+                                    <CheckboxRow label="Show caption preview" checked={captionPreview}
+                                        onChange={setCaptionPreview} disabled={!s.enabled} />
+                                    <label className="field">
+                                        <span>Preview text</span>
+                                        <input className="text_pole" type="text" value={captionPreviewText}
+                                            onChange={(event) => setCaptionPreviewText(event.target.value)} />
+                                    </label>
+                                    <small className="hint">{s.enabled
+                                        ? 'Preview updates live with your caption settings. Spoken captions take priority.'
+                                        : 'Enable Live2D to preview captions on the model.'}</small>
+                                </FieldGroup>
                                 <small style={{ opacity: 0.55, display: 'block', marginBottom: '6px' }}>
                                     Captions use the original TTS text. Vosk guides word timing and caption breaks;
                                     unrecognized words use estimated timing between matches.

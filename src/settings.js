@@ -86,12 +86,17 @@ const VALID_CAPTION_STYLES = new Set(CAPTION_STYLE_OPTIONS.map((option) => optio
 export const DEFAULT_SETTINGS = Object.freeze({
     enabled: false,
     followCursor: true,
+    hideChatContainer: false,
     draggable: true,
     enableHitTesting: true,
     sttEnabled: false,
     routeTtsToLive2D: true,
     blockOriginalTtsPlayback: true,
     dynamicMode: false,
+    thinkingCue: { enabled: false, motion: '', expression: '' },
+    lipSyncOverrideEnabled: false,
+    lipSyncParameterId: '',
+    manualParameterValues: {},
     reloadModelAfterPlayback: true,
     tapInteractions: DEFAULT_TAP_INTERACTIONS,
     voskModelUrl: '',
@@ -294,6 +299,13 @@ function normalizeCaptionSettings(source = {}) {
     };
 }
 
+function normalizeParameterValues(source) {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return {};
+    return Object.fromEntries(Object.entries(source)
+        .filter(([id, value]) => text(id) && typeof value === 'number' && Number.isFinite(value))
+        .map(([id, value]) => [text(id), value]));
+}
+
 function normalizeFlatSettings(input = {}) {
     const src = input && typeof input === 'object' ? input : {};
     const analysisSource = normalizeAnalysisSource(src.analysisSource);
@@ -313,6 +325,7 @@ function normalizeFlatSettings(input = {}) {
 
     return {
         enabled: bool(src.enabled, DEFAULT_SETTINGS.enabled),
+        hideChatContainer: bool(src.hideChatContainer, DEFAULT_SETTINGS.hideChatContainer),
         followCursor: bool(src.followCursor, DEFAULT_SETTINGS.followCursor),
         draggable: bool(src.draggable, DEFAULT_SETTINGS.draggable),
         enableHitTesting: bool(src.enableHitTesting, DEFAULT_SETTINGS.enableHitTesting),
@@ -320,6 +333,13 @@ function normalizeFlatSettings(input = {}) {
         routeTtsToLive2D: true,
         blockOriginalTtsPlayback: true,
         dynamicMode: bool(src.dynamicMode, DEFAULT_SETTINGS.dynamicMode),
+        thinkingCue: {
+            enabled: bool(src.thinkingCue?.enabled, false),
+            ...normalizeMappingEntry(src.thinkingCue),
+        },
+        lipSyncOverrideEnabled: bool(src.lipSyncOverrideEnabled, DEFAULT_SETTINGS.lipSyncOverrideEnabled),
+        lipSyncParameterId: text(src.lipSyncParameterId),
+        manualParameterValues: normalizeParameterValues(src.manualParameterValues),
         reloadModelAfterPlayback: bool(src.reloadModelAfterPlayback,
             bool(src.resetExpressionAfterPlayback, DEFAULT_SETTINGS.reloadModelAfterPlayback)),
         tapInteractions: normalizeTapInteractions(src.tapInteractions),
@@ -385,7 +405,7 @@ function normalizeFlatSettings(input = {}) {
 // Everything configurable follows the selected model, except the extension's
 // master switch, source selectors, transient reload counter, and profile store.
 export const MODEL_SETTING_KEYS = Object.freeze(Object.keys(DEFAULT_SETTINGS).filter((key) =>
-    !['enabled', 'modelSource', 'customModelUrl', 'localModelPath', 'reloadKey'].includes(key)));
+    !['enabled', 'hideChatContainer', 'modelSource', 'customModelUrl', 'localModelPath', 'reloadKey'].includes(key)));
 
 function modelConfiguration(input) {
     const settings = normalizeFlatSettings(input);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ANALYSIS_SOURCES, BUILTIN_CLASSIFIER_EMOTION_LABELS, DEFAULT_EMOTION_LABELS, fetchOpenAiModels } from './dynamicAnalysis';
-import { MODEL_SOURCES } from './settings';
+import { MODEL_SOURCES, getModelSettingsKey } from './settings';
 import { fetchLive2DModels, readConnectionProfiles, subscribeConnectionProfiles } from './integrations';
 
 export const LIVE2D_PLUS_SETTINGS_STYLES = `
@@ -475,7 +475,7 @@ export const LIVE2D_PLUS_SETTINGS_STYLES = `
 }
 `;
 
-const EMPTY_MODEL_INFO = Object.freeze({ name: '', motions: {}, expressions: [], hitAreas: [] });
+const EMPTY_MODEL_INFO = Object.freeze({ name: '', motions: {}, expressions: [], hitAreas: [], parameters: [], lipSyncParameterIds: [] });
 
 function modelInfoSignature(info = EMPTY_MODEL_INFO) {
     const motions = Object.entries(info?.motions || {})
@@ -486,7 +486,9 @@ function modelInfoSignature(info = EMPTY_MODEL_INFO) {
         ? info.hitAreas.map((hitArea) => `${hitArea.id || ''}:${hitArea.name || ''}:${hitArea.index ?? ''}`)
         : [];
 
-    return JSON.stringify({ name: info?.name || '', motions, expressions, hitAreas });
+    const parameters = (info?.parameters || []).map(({ id, min, max, defaultValue }) => [id, min, max, defaultValue]);
+    return JSON.stringify({ name: info?.name || '', motions, expressions, hitAreas, parameters,
+        lipSyncParameterIds: info?.lipSyncParameterIds || [] });
 }
 
 function setModelInfoIfChanged(setModelInfo, nextInfo) {
@@ -505,10 +507,10 @@ function readLiveModelInfo(readRuntimeModelInfo) {
     return window.live2dPlusModelInfo || readRuntimeModelInfo(window.live2dPlusModel) || EMPTY_MODEL_INFO;
 }
 
-export function CheckboxRow({ label, checked, onChange }) {
+export function CheckboxRow({ label, checked, onChange, disabled = false }) {
     return (
         <label className="checkbox_label">
-            <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+            <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
             <span>{label}</span>
         </label>
     );
@@ -961,6 +963,109 @@ export function MotionTestSection({
     );
 }
 
+export function ParameterSettingsSection({ settings, onChange, readRuntimeModelInfo, modelInfoEventName }) {
+    const [modelInfo, setModelInfo] = useState(() => readLiveModelInfo(readRuntimeModelInfo));
+    const [selectedId, setSelectedId] = useState('');
+    const [value, setValue] = useState('0');
+    const modelKey = getModelSettingsKey(settings);
+
+    useEffect(() => setSelectedId(''), [modelKey]);
+    useEffect(() => {
+        const refresh = (event) => setModelInfoIfChanged(setModelInfo,
+            event?.detail || readLiveModelInfo(readRuntimeModelInfo));
+        refresh();
+        window.addEventListener(modelInfoEventName, refresh);
+        return () => window.removeEventListener(modelInfoEventName, refresh);
+    }, [readRuntimeModelInfo, modelInfoEventName]);
+
+    const parameters = modelInfo.parameters || [];
+    const options = parameters.map((parameter) => ({
+        id: parameter.id, label: parameter.id,
+        description: `Range ${formatNumber(parameter.min, 4)} to ${formatNumber(parameter.max, 4)}`,
+    }));
+    const selected = parameters.find((parameter) => parameter.id === selectedId);
+    const numericValue = Number(value);
+    const validValue = value !== '' && Number.isFinite(numericValue);
+    const boundedValue = selected && validValue ? Math.min(selected.max, Math.max(selected.min, numericValue)) : selected?.min;
+    const values = settings.manualParameterValues;
+    const selectParameter = (id) => {
+        setSelectedId(id);
+        const parameter = parameters.find((item) => item.id === id);
+        const initial = values[id] ?? parameter?.value ?? parameter?.defaultValue ?? 0;
+        setValue(String(parameter ? Math.min(parameter.max, Math.max(parameter.min, initial)) : initial));
+    };
+    const release = (id) => {
+        const next = { ...values };
+        delete next[id];
+        onChange({ manualParameterValues: next });
+    };
+
+    return (
+        <SubDrawer title="Model parameters" icon="fa-sliders" description="Lip-sync mouth override and manual values">
+            {!parameters.length && <div className="hint">Load a Live2D model to see its parameters.</div>}
+            <FieldGroup title="Lip-sync mouth parameter">
+                <CheckboxRow label="Override lip-sync parameter" checked={settings.lipSyncOverrideEnabled}
+                    onChange={(lipSyncOverrideEnabled) => onChange({ lipSyncOverrideEnabled })} />
+                <small className="hint">Model default: {modelInfo.lipSyncParameterIds?.join(', ') || 'Unavailable until the model loads'}.</small>
+                {settings.lipSyncOverrideEnabled && <>
+                    <div className="field">
+                        <span>Mouth parameter</span>
+                        <SearchablePicker label="Lip-sync mouth parameter" options={options}
+                            value={settings.lipSyncParameterId}
+                            onChange={(lipSyncParameterId) => onChange({ lipSyncParameterId })} />
+                    </div>
+                    {settings.lipSyncParameterId && parameters.length > 0
+                        && !parameters.some((parameter) => parameter.id === settings.lipSyncParameterId)
+                        && <div className="hint">Saved parameter {settings.lipSyncParameterId} is unavailable on this model. Using the model default.</div>}
+                </>}
+                <small className="hint">Turn the override off to restore the model's default mouth parameters. Saved for this model, including after playback reloads.</small>
+            </FieldGroup>
+            <FieldGroup title="Manual parameter values">
+                <div className="field">
+                    <span>Parameter</span>
+                    <SearchablePicker label="Manual parameter" options={options} value={selectedId} onChange={selectParameter} />
+                </div>
+                {selected && <>
+                    <div className="field">
+                        <label className="inline-control">
+                            <span>Parameter value</span>
+                            <input className="text_pole" type="number" aria-label="Parameter value"
+                                min={selected.min} max={selected.max} step="any" value={value}
+                                onChange={(event) => setValue(event.target.value)} />
+                        </label>
+                        <input type="range" aria-label="Parameter value slider" min={selected.min} max={selected.max}
+                            step="any" value={boundedValue} onChange={(event) => setValue(event.target.value)} />
+                    </div>
+                    <div className="inline-actions">
+                        <button type="button" className="menu_button" disabled={!validValue} onClick={() => {
+                            setValue(String(boundedValue));
+                            onChange({ manualParameterValues: { ...values, [selected.id]: boundedValue } });
+                        }}>Set value</button>
+                        {selected.defaultValue !== null && <button type="button" className="menu_button"
+                            onClick={() => {
+                                setValue(String(selected.defaultValue));
+                                onChange({ manualParameterValues: { ...values, [selected.id]: selected.defaultValue } });
+                            }}>Set default value</button>}
+                    </div>
+                </>}
+                <small className="hint">Set values stay fixed through motions and lip-sync and are saved for this model. Release a value to let animations control that parameter again.</small>
+                <div className="mapping-list">
+                    {Object.entries(values).map(([id, heldValue]) => (
+                        <div className="mapping-row" key={id}>
+                            <strong>{id}</strong>
+                            <span>{formatNumber(heldValue, 4)}</span>
+                            <button type="button" className="menu_button" aria-label={`Release parameter ${id}`}
+                                onClick={() => release(id)}>Release</button>
+                        </div>
+                    ))}
+                </div>
+                {Object.keys(values).length > 0 && <button type="button" className="menu_button"
+                    onClick={() => onChange({ manualParameterValues: {} })}>Release all values</button>}
+            </FieldGroup>
+        </SubDrawer>
+    );
+}
+
 function MappingSelect({ label, value, options, onChange }) {
     return (
         <label className="inline-control">
@@ -1131,6 +1236,17 @@ export function DynamicSettingsSection({ settings, onChange, readRuntimeModelInf
                     onChange={(value) => update({ reloadModelAfterPlayback: value })}
                 />
 
+            </FieldGroup>
+            <FieldGroup title="While analyzing">
+                <CheckboxRow label="Show thinking cue" checked={settings.thinkingCue.enabled}
+                    onChange={(enabled) => update({ thinkingCue: { ...settings.thinkingCue, enabled } })} />
+                <div className="mapping-row">
+                    <MappingSelect label="Thinking motion" value={settings.thinkingCue.motion} options={motionOptions}
+                        onChange={(motion) => update({ thinkingCue: { ...settings.thinkingCue, motion } })} />
+                    <MappingSelect label="Thinking expression" value={settings.thinkingCue.expression} options={expressionOptions}
+                        onChange={(expression) => update({ thinkingCue: { ...settings.thinkingCue, expression } })} />
+                </div>
+                <small className="hint">Plays while Dynamic cue mode analyzes the TTS text. The motion repeats until analysis finishes; speech takes priority.</small>
             </FieldGroup>
             <FieldGroup title="Analysis connection">
                 <label className="field">

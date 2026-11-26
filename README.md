@@ -38,6 +38,8 @@ Keep its `.model.json` or `.model3.json` file and supporting files together. Cho
 
 Turn on **Captions → Enable captions** and adjust the style and placement.
 
+Use **Show caption preview** to see animated sample text on the model, even with captions disabled. Edit **Preview text** and adjust the caption settings to see changes immediately. Spoken captions take priority, and the preview returns after playback. The preview turns off when you disable Live2D or switch models.
+
 For speech recognition timing:
 
 1. Open **Speech-to-Text (Vosk)**.
@@ -60,6 +62,18 @@ Assign motions or expressions under **Emotion mappings**. Map **Neutral** for fa
 Custom and Connection Profile analysis also support additional emotions and **Action mappings**. **Cue priority** controls which mapping wins. **Reload model after playback** clears lingering expressions and motions.
 
 Preview available cues with **Motion & Expression Test → Play Selected**.
+
+Under **Dynamic Analysis → While analyzing**, enable **Show thinking cue** and select a **Thinking motion**, **Thinking expression**, or both. These play while the configured analysis source processes the TTS text. The motion repeats until analysis finishes, then the temporary cue clears. Speech takes priority if another analysis is running during playback. Thinking cues are saved for each model.
+
+## Chat visibility
+
+Enable **Rendering → Hide chat history** to hide SillyTavern's message history while keeping the message composer visible in its usual position. Click the floating **Show chat history** button to restore the messages. The history also returns when Live2D is disabled.
+
+## Model parameters
+
+Open **Model parameters → Lip-sync mouth parameter**, enable **Override lip-sync parameter**, and choose the parameter that should follow TTS audio. Turn the override off to restore the model's original mouth parameters. The choice is saved for each model and reapplied after reloads.
+
+Under **Manual parameter values**, select a parameter, adjust its value within the model's range, and click **Set value**. These values stay fixed through animations, including lip-sync, and survive model reloads. Click **Release** or **Release all values** to return control to animations. Parameter lists support both Cubism 2 and Cubism 4 models.
 
 ## Tap interactions
 

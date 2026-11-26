@@ -1,4 +1,5 @@
 import { getSillyTavernContext, readConnectionProfiles } from './integrations';
+import { beginAnalysisActivity } from './analysisActivity';
 
 const ANALYSIS_TEMPERATURE = 0.8;
 const ANALYSIS_MAX_TOKENS = 1800;
@@ -336,6 +337,7 @@ async function analyzeWithSillyTavernClassifier(sourceText) {
     }
 
     const classifierText = sampleClassifierText(sourceText);
+    const endActivity = beginAnalysisActivity();
 
     try {
         const response = await fetch('/api/extra/classify', {
@@ -364,6 +366,8 @@ async function analyzeWithSillyTavernClassifier(sourceText) {
             error: error?.message || 'classifier_failed',
             segments: [{ emotion: readNeutralEmotion(emotions), action: null, text: sourceText }],
         };
+    } finally {
+        endActivity();
     }
 }
 
@@ -394,6 +398,7 @@ export async function analyzeDynamicText(text, settings = {}) {
         return { segments: [{ emotion: readNeutralEmotion(emotions), action: null, text: sourceText }], skipped: true };
     }
 
+    const endActivity = beginAnalysisActivity();
     try {
         let rawResponseText;
         if (useProfile) {
@@ -450,5 +455,7 @@ export async function analyzeDynamicText(text, settings = {}) {
             error: error?.message || 'analysis_failed',
             segments: [{ emotion: readNeutralEmotion(emotions), action: null, text: sourceText }],
         };
+    } finally {
+        endActivity();
     }
 }

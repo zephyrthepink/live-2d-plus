@@ -135,6 +135,9 @@ export function createLive2DCaptionController(root) {
     let hideTimerId = 0;
     let token = 0;
     let finishPlayback = null;
+    let previewRequested = false;
+    let previewText = 'This is how captions look on your model.';
+    let previewActive = false;
 
     const clearTimers = () => {
         if (frameId && typeof window !== 'undefined') window.cancelAnimationFrame(frameId);
@@ -144,7 +147,7 @@ export function createLive2DCaptionController(root) {
     };
 
     const readCaptions = () => settings?.captions || {};
-    const captionsAreEnabled = () => settings?.routeTtsToLive2D === true && readCaptions().enabled === true;
+    const captionsAreEnabled = () => previewActive || (settings?.routeTtsToLive2D === true && readCaptions().enabled === true);
 
     const applyCaptionSettings = () => {
         const captions = readCaptions();
@@ -205,9 +208,12 @@ export function createLive2DCaptionController(root) {
         activeCount = -1;
         dom.text.textContent = '';
         dom.wrapper.style.display = 'none';
+        previewActive = false;
+        if (previewRequested) showPreview();
     };
 
     const finish = () => {
+        if (previewActive) return;
         clearTimers();
         if (!currentText) return;
         finishPlayback?.();
@@ -218,7 +224,8 @@ export function createLive2DCaptionController(root) {
         }
     };
 
-    const start = ({ text, durationMs, alignment, segments, getPlaybackTime } = {}) => {
+    const start = ({ text, durationMs, alignment, segments, getPlaybackTime, preview = false } = {}) => {
+        previewActive = preview;
         const normalizedText = normalizeCaptionText(text);
         if (!captionsAreEnabled() || !normalizedText) {
             clear();
@@ -276,15 +283,27 @@ export function createLive2DCaptionController(root) {
         const tick = (time) => {
             if (token !== currentToken) return;
             const playbackTime = typeof getPlaybackTime === 'function' ? Number(getPlaybackTime()) : NaN;
-            const elapsed = Number.isFinite(playbackTime) && playbackTime >= 0 ? playbackTime : (time - startedAt) / 1000;
+            const elapsed = preview
+                ? ((time - startedAt) % (safeDuration + 1000)) / 1000
+                : Number.isFinite(playbackTime) && playbackTime >= 0 ? playbackTime : (time - startedAt) / 1000;
             paintTime(elapsed);
-            if (elapsed * 1000 >= safeDuration) {
+            if (!preview && elapsed * 1000 >= safeDuration) {
                 frameId = 0;
                 return;
             }
             frameId = window.requestAnimationFrame(tick);
         };
         frameId = window.requestAnimationFrame(tick);
+    };
+
+    const showPreview = () => start({ text: previewText, durationMs: 4000, preview: true });
+    const setPreview = (enabled, text) => {
+        previewRequested = enabled === true;
+        previewText = normalizeCaptionText(text) || 'This is how captions look on your model.';
+        if (previewActive || !currentText) {
+            if (previewRequested) showPreview();
+            else clear();
+        }
     };
 
     const updateSettings = (nextSettings) => {
@@ -300,9 +319,11 @@ export function createLive2DCaptionController(root) {
     };
 
     const destroy = () => {
+        previewRequested = false;
         clearTimers();
+        token += 1;
         dom.wrapper.remove();
     };
 
-    return { updateSettings, start, finish, clear, destroy };
+    return { updateSettings, setPreview, start, finish, clear, destroy };
 }
